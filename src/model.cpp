@@ -27,7 +27,7 @@ void addUnique(QStringList& values, const QString& value)
 
 Model buildModel(const Store& store, const QString& object)
 {
-    const QString key = normalized(object);
+    const QString key = normalized(checkedText(object, 0));
     Model result;
     store.scan([&](qint64, const Scenario& s) {
         if (!s.relevant || normalized(s.object) != key)
