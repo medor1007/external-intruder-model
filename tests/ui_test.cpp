@@ -245,6 +245,7 @@ void testUi(const QDir& dir, bool reopen)
     check(contents(path) == correct, "Удаление затронуло другие записи.");
     run("view");
     table->selectRow(0);
+    run("view");
     capture(&window, "main");
 
     // К06. Нормализация ключа без поиска по подстроке.
@@ -331,6 +332,14 @@ void testUi(const QDir& dir, bool reopen)
     verifyRows("125");
     run("reset");
 
+    // К06. Новый поиск по ключу сбрасывает предыдущие условия.
+    filter(0,0,2);
+    key->setText("Библиотека");
+    run("find");
+    verifyRows("1234");
+    filter(5,0,0);
+    verifyRows("2341");
+    run("reset");
     // К10. Отказ при недопустимом поле с последующей отменой.
     window.command("unknown");
     check(status->text().contains("Неизвестная команда"), "Не отклонена неизвестная команда.");

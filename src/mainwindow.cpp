@@ -67,6 +67,27 @@ void display(QTableWidget* table, qint64 index, const Scenario& s) {
     for (int c : {5,6,8}) first->setData(Qt::UserRole+c,field(s,c));
 }
 
+// Панель подробностей и сортировка используют только уже выведенные ячейки.
+Scenario visibleScenario(QTableWidget* table, int row) {
+    auto cell = [&](int c){ return table->item(row,c)->text(); };
+    auto extra = [&](int c){ return table->item(row,0)->data(Qt::UserRole+c).toString(); };
+    return {cell(0),cell(1),cell(2).mid(1).toInt(),cell(3),cell(4),extra(5),extra(6),
+            cell(5)=="Да",extra(8)};
+}
+
+void sortView(QTableWidget* table, const ViewOptions& options) {
+    using Numbered = std::pair<qint64,Scenario>;
+    std::vector<Numbered> rows;
+    for (int r=0; r<table->rowCount(); ++r)
+        rows.emplace_back(table->item(r,0)->data(Qt::UserRole).toLongLong(),visibleScenario(table,r));
+    std::stable_sort(rows.begin(),rows.end(),[&](const Numbered& a, const Numbered& b) {
+        return options.descending ? lessBy(b.second,a.second,options.sortColumn)
+                                  : lessBy(a.second,b.second,options.sortColumn);
+    });
+    table->setRowCount(0);
+    for (const auto& entry : rows) display(table,entry.first,entry.second);
+}
+
 bool ask(QWidget* parent, const QString& text) {
     return QMessageBox::question(parent,"Подтверждение",text,
               QMessageBox::Yes|QMessageBox::No,QMessageBox::No) == QMessageBox::Yes;
@@ -151,25 +172,15 @@ void MainWindow::refresh(qint64 focus) {
     total->clear();
     int count=0, row=0;
     try {
-        // Поиск выводит строки по одной. Отдельный контейнер нужен только для сортировки.
-        using Numbered = std::pair<qint64,Scenario>;
-        std::vector<Numbered> sorted;
-        auto show = [&](qint64 i, const Scenario& s) {
-            if (i==focus) row=table->rowCount();
-            display(table,i,s);
-        };
+        // Обрабатываем ключ в одном проходе, не накапливая записи.
         store.scan([&](qint64 i, const Scenario& s){
             ++count;
-            if (!options.matches(s)) return;
-            if (options.sortColumn < 0) show(i,s);
-            else sorted.emplace_back(i,s);
+            if (options.matches(s)) display(table,i,s);
         });
-        if (options.sortColumn >= 0) {
-            std::stable_sort(sorted.begin(),sorted.end(),[&](const Numbered& a, const Numbered& b) {
-                return options.descending ? lessBy(b.second,a.second,options.sortColumn)
-                                          : lessBy(a.second,b.second,options.sortColumn);
-            });
-            for (const auto& entry : sorted) show(entry.first,entry.second);
+        if (options.sortColumn >= 0) sortView(table,options);
+        if (focus>=0) {
+            for (int r=0;r<table->rowCount();++r)
+                if (table->item(r,0)->data(Qt::UserRole).toLongLong()==focus) row=r;
         }
     } catch (...) {
         table->setRowCount(0);
@@ -197,11 +208,9 @@ void MainWindow::modify(const QString& operation) {
         store.scan([&](qint64 i,const Scenario& s){
             if (i!=index) return;
             // После внешнего изменения нельзя применять правку к другой строке.
-            for (int c=0;c<9;c++) {
-                const auto shown = c==5 || c==6 || c==8 ? first->data(Qt::UserRole+c).toString()
-                                     : table->item(table->currentRow(),c==7 ? 5 : c)->text();
-                if (field(s,c)!=shown) throw std::runtime_error("Данные изменились. Откройте файл заново.");
-            }
+            const Scenario shown=visibleScenario(table,table->currentRow());
+            for (int c=0;c<9;c++)
+                if (field(s,c)!=field(shown,c)) throw std::runtime_error("Данные изменились. Откройте файл заново.");
             current=s;
             found=true;
         });
@@ -234,8 +243,25 @@ void MainWindow::selection() {
     if (count) result->setCurrentCell(0,0);
     label->setText((count ? QString("Записей в выборке — %1. ").arg(count) : "Выборка пуста. ")
                    + "Снимок на момент сохранения. Только чтение.");
+    auto* buttons = new QHBoxLayout;
+    layout->addLayout(buttons);
+    auto* details = new QPushButton("Подробности…");
+    details->setEnabled(count>0);
+    buttons->addWidget(details);
+    buttons->addStretch();
     auto* close = new QPushButton("Закрыть");
-    layout->addWidget(close,0,Qt::AlignRight);
+    buttons->addWidget(close);
+    connect(details,&QPushButton::clicked,&dialog,[&]{
+        if (result->currentRow()<0) return;
+        const Scenario s=visibleScenario(result,result->currentRow());
+        QStringList lines;
+        for (int c=0;c<9;++c) lines << fieldName(c)+" — "+field(s,c);
+        QMessageBox info(&dialog);
+        info.setWindowTitle("Подробности");
+        info.setTextFormat(Qt::PlainText);
+        info.setText(lines.join("\n"));
+        info.exec();
+    });
     connect(close,&QPushButton::clicked,&dialog,&QDialog::accept);
     dialog.exec();
 }
@@ -254,8 +280,9 @@ void MainWindow::command(const QString& name) {
             key->clear();
             refresh();
         } else if (name=="find") {
-            options.key=checkedText(key->text(),0);
-            options.sortColumn=-1;
+            const auto object=checkedText(key->text(),0);
+            options={};
+            options.key=object;
             refresh();
         } else if (name=="filter") {
             ViewOptions next=options;
@@ -271,7 +298,7 @@ void MainWindow::command(const QString& name) {
             if (store.exists(true) && !ask(this,"Заменить ранее сохранённую выборку?"))
                 return status("Сохранение отменено.");
             int count=store.select(object);
-            status(count ? QString("Сохранено записей — %1. Откройте выборку в меню «Файл».").arg(count)
+            status(count ? QString("Файл selected.bin сформирован. Записей в выборке — %1.").arg(count)
                          : "Актуальных записей нет. Сохранена пустая выборка.");
         } else if (name=="openSelection") selection();
         else if (name=="model") showModel(this,store,checkedText(key->text(),0));
