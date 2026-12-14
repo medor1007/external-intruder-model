@@ -4,7 +4,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStringDecoder>
-#include <QTemporaryFile>
+#include "safefile.h"
 #include <cstdio>
 #include <fcntl.h>
 #include <limits>
@@ -78,22 +78,18 @@ Scenario readRecord(QDataStream& in)
     }
 }
 
-// При отмене или исключении временный файл удаляет QTemporaryFile.
+
 class Writer {
-    QTemporaryFile file;
+    SafeFile output;
+    QFile& file;
     QDataStream out;
     quint32 count = 0;
-    QString destination;
+
 
 public:
     Writer(const QString& path, bool selected) :
-        file(path + ".XXXXXX"), out(&file), destination(path)
+        output(path), file(output.stream()), out(&file)
     {
-        const QFileInfo target(path);
-        if (target.exists() && !target.isWritable())
-            error("Не удалось сохранить данные. Нет прав на запись в файл.");
-        if (!file.open())
-            error("Не удалось создать временный файл. Проверьте права на запись и место на диске.");
         out.setByteOrder(QDataStream::LittleEndian);
         out.writeRawData(signature(selected), 4);
         out << version << count;
@@ -122,20 +118,9 @@ public:
         if (!file.seek(countOffset))
             error("Не удалось записать заголовок файла.");
         out << count;
-        const QByteArray source = QFile::encodeName(file.fileName());
-        const QByteArray target = QFile::encodeName(destination);
-        if (out.status() != QDataStream::Ok || !file.flush() || ::fsync(file.handle()) != 0)
-            error("Ошибка записи. Изменения не сохранены.");
-        // link при создании не перезапишет уже существующий файл.
-        // Для изменения rename в том же каталоге атомарно заменяет старую версию.
-        if (createOnly) {
-            if (::link(source.constData(), target.constData()) != 0)
-                error("Не удалось создать файл. Проверьте его наличие и права на запись.");
-        } else {
-            if (::rename(source.constData(), target.constData()) != 0)
-                error("Не удалось заменить файл. Изменения не сохранены.");
-            file.setAutoRemove(false);
-        }
+        if (out.status() != QDataStream::Ok)
+            error("Не удалось записать заголовок файла.");
+        output.commit(createOnly);
     }
 };
 } // namespace

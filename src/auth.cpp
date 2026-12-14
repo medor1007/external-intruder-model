@@ -6,7 +6,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QSaveFile>
+#include "safefile.h"
 #include <QtEndian>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -62,12 +62,10 @@ void Access::setup(const QString& password) {
     if (RAND_bytes(reinterpret_cast<unsigned char*>(salt.data()), salt.size()) != 1)
         throw std::runtime_error("Не удалось подготовить учётные данные.");
     const auto bytes = header() + salt + derive(password, salt);
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) ||
-        !file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
-        file.write(bytes) != bytes.size() || !file.flush() ||
-        ::fsync(file.handle()) != 0 || !file.commit())
+    SafeFile output(path);
+    if (output.stream().write(bytes) != bytes.size())
         throw std::runtime_error("Не удалось сохранить учётные данные. Проверьте права на запись.");
+    output.commit(true);
 }
 
 bool Access::verify(const QString& password) const {

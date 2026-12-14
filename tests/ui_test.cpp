@@ -56,7 +56,7 @@ void drive(const std::function<void()>& open, const QString& name = {},
     QTimer prompts;
     QString unexpected;
     QObject::connect(&prompts, &QTimer::timeout, [&] {
-        auto box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        auto box = dynamic_cast<QMessageBox*>(QApplication::activeModalWidget());
         if (!box)
             return;
         if (box->button(QMessageBox::Yes))
@@ -72,7 +72,7 @@ void drive(const std::function<void()>& open, const QString& name = {},
     std::exception_ptr failure;
     if (inspect) {
         QTimer::singleShot(0, &prompts, [&] {
-            auto dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            auto dialog = dynamic_cast<QDialog*>(QApplication::activeModalWidget());
             try {
                 check(dialog && dialog->objectName() == name,
                       "Ожидалось окно " + name + ", открыто " + (dialog ? dialog->objectName() : "—"));
@@ -97,7 +97,7 @@ void signIn(const QString& dir, bool first)
 {
     Access access(dir);
     check(access.needsSetup() == first, "Неверно определён первый запуск.");
-    const QString password = "Учебный-" + QString::number(QCoreApplication::applicationPid());
+    const QString password = "Учебный-" + QDir(dir).dirName();
     bool accepted = false;
     drive([&] { accepted = login(nullptr, access); }, "loginDialog", [&](QDialog* dialog) {
         auto pass = child<QLineEdit>(dialog, "password");
@@ -141,11 +141,9 @@ QByteArray contents(const QString& path)
 }
 } // namespace
 
-void testUi()
+void testUi(const QDir& dir, bool reopen)
 {
-    QTemporaryDir dir;
-    check(dir.isValid(), "Нет временного каталога для теста окон.");
-    signIn(dir.path(), true);
+    signIn(dir.path(), !reopen);
     const Scenario sample[] = {
         {"Библиотека", "Мошенник", 1, "Получение личных данных", "Профили читателей",
          "Утечка данных", "Двухфакторный вход", true, "Базовые навыки. В профилях есть личные данные."},
@@ -158,11 +156,30 @@ void testUi()
         {"Архив", "Мошенник", 1, "Получение личных данных", "Заявки",
          "Утечка данных", "Ограничение доступа", true, "Базовые навыки. В заявках есть личные данные."}
     };
+    if (reopen) {
+        MainWindow reopened(dir.path());
+        reopened.show();
+        drive([&] { child<QAction>(&reopened, "view")->trigger(); });
+        check(child<QTableWidget>(&reopened, "scenarios")->rowCount() == 5, "Не восстановлены записи.");
+        for (bool selected : {false,true}) {
+            int rows=0;
+            Store(dir.path()).scan([&](qint64 i,const Scenario& s){
+                check(i < (selected ? 3 : 5), "Лишняя запись после перезапуска.");
+                for (int c=0;c<9;c++)
+                    check(field(s,c)==field(sample[i],c), "После перезапуска изменено поле.");
+                ++rows;
+            },selected);
+            check(rows==(selected ? 3 : 5), "Неверное число записей после перезапуска.");
+        }
+        reopened.close();
+        return;
+    }
     MainWindow window(dir.path());
     window.show();
     QApplication::processEvents();
     auto table = child<QTableWidget>(&window, "scenarios");
     auto key = child<QLineEdit>(&window, "objectKey");
+    auto status = child<QLabel>(&window, "status");
     auto run = [&](const QString& name, const QString& dialog = {}, const Inspect& inspect = {}, bool yes = true) {
         auto action = child<QAction>(&window, name);
         check(action->isEnabled(), "Недоступна команда " + name);
@@ -182,6 +199,7 @@ void testUi()
     run("create");
     run("view");
     verifyRows("");
+    check(status->text().contains("пуст"), "Нет сообщения о пустом файле.");
     capture(&window, "empty");
     for (int i = 0; i < 5; ++i) {
         run("add", "editor", [&](QDialog* dialog) {
@@ -225,6 +243,7 @@ void testUi()
     run("remove");
     verifyRows("12345");
     check(contents(path) == correct, "Удаление затронуло другие записи.");
+    run("view");
     table->selectRow(0);
     capture(&window, "main");
 
@@ -233,6 +252,8 @@ void testUi()
         key->setText(text);
         run("find");
         verifyRows(normalized(text) == "библиотека" ? "1234" : "");
+        if (table->rowCount() == 0)
+            check(status->text().contains("не найдено"), "Нет сообщения об отсутствии совпадений.");
     }
     run("reset");
     verifyRows("12345");
@@ -274,12 +295,19 @@ void testUi()
     run("saveSelection");
     verifySelection("123");
     run("openSelection", "selection", [](QDialog* dialog) {
+        const auto result = child<QTableWidget>(dialog, "selectedTable");
+        check(result->rowCount() == 3 && result->editTriggers() == QAbstractItemView::NoEditTriggers,
+              "Неверное представление сохранённой выборки.");
         capture(dialog, "selected");
         dialog->accept();
     });
     key->setText("Школа");
     run("saveSelection");
     verifySelection("");
+    run("openSelection", "selection", [](QDialog* dialog) {
+        check(child<QTableWidget>(dialog, "selectedTable")->rowCount() == 0, "Остались старые записи.");
+        dialog->accept();
+    });
     run("reset");
 
     // К09. Эталонные порядки из плана испытаний.
@@ -304,7 +332,13 @@ void testUi()
     run("reset");
 
     // К10. Отказ при недопустимом поле с последующей отменой.
+    window.command("unknown");
+    check(status->text().contains("Неизвестная команда"), "Не отклонена неизвестная команда.");
     run("add", "editor", [&](QDialog* dialog) {
+        fillEditor(dialog, sample[0]);
+        child<QComboBox>(dialog, "f7")->setCurrentIndex(0);
+        child<QPushButton>(dialog, "submit")->click();
+        check(dialog->isVisible(), "Не выбрана актуальность.");
         fillEditor(dialog, sample[0]);
         child<QLineEdit>(dialog, "f0")->setText("   ");
         child<QPushButton>(dialog, "submit")->click();
@@ -313,6 +347,21 @@ void testUi()
         dialog->reject();
     });
     check(contents(path) == correct, "Ошибочный ввод изменил файл.");
+
+    // Последняя строка оборвана. Успешно прочитанная часть не должна остаться в таблице.
+    table->selectRow(1);
+    check(QFile::resize(path, correct.size() - 3), "Не удалось оборвать последнюю запись.");
+    run("view");
+    check(table->rowCount() == 0 && table->currentRow() == -1 && table->selectedItems().isEmpty(),
+          "При сбое чтения остались строки или выделение.");
+    check(status->text().contains("повреждены"), "Нет предупреждения о повреждении файла.");
+    capture(&window, "read-error");
+    QFile restore(path);
+    check(restore.open(QIODevice::WriteOnly) && restore.write(correct) == correct.size() && restore.flush(),
+          "Не удалось восстановить контрольную копию.");
+    restore.close();
+    run("view");
+    verifyRows("12345");
 
     // К12. Выборка содержит архив, а модель строится по библиотеке.
     key->setText("Архив");
@@ -344,11 +393,5 @@ void testUi()
     run("saveSelection");
     run("exit");
     check(!window.isVisible(), "Команда выхода не закрыла окно.");
-    signIn(dir.path(), false);
-    MainWindow reopened(dir.path());
-    reopened.show();
-    drive([&] { child<QAction>(&reopened, "view")->trigger(); });
-    check(child<QTableWidget>(&reopened, "scenarios")->rowCount() == 5, "Не восстановлены записи.");
     verifySelection("123");
-    reopened.close();
 }
