@@ -36,4 +36,4 @@ fi
 socket="${XDG_RUNTIME_DIR:?}/${WAYLAND_DISPLAY:-wayland-0}"
 test -S "$socket" || { echo "Для окна контейнера требуется сеанс Wayland."; exit 1; }
 exec "$@" --ro-bind "$socket" /run/mvn/wayland-0 --setenv WAYLAND_DISPLAY wayland-0 \
-    --setenv QT_QPA_PLATFORM wayland --setenv QT_WAYLAND_CLIENT_BUFFER_INTEGRATION shm --setenv QT_QUICK_BACKEND software --setenv LIBGL_ALWAYS_SOFTWARE 1 -- /app/mvn
+    --setenv QT_QPA_PLATFORM wayland --setenv QT_QUICK_BACKEND software --setenv LIBGL_ALWAYS_SOFTWARE 1 -- /app/mvn
