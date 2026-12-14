@@ -1,0 +1,17 @@
+/build*/
+/.deps/
+/data/
+/out/
+/dist/
+*.bin
+*.lock
+*.user
+*.user.*
+/.idea/
+/.vscode/
+/.cache/
+*.log
+# Личные материалы и рабочие записи не входят в репозиторий.
+/docs/
+/*.md
+!/README.md
